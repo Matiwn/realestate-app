@@ -4,6 +4,11 @@ import html
 import secrets
 from datetime import datetime
 
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:
+    ZoneInfo = None
+
 import pandas as pd
 import psycopg2
 import streamlit as st
@@ -23,6 +28,7 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "").strip()
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+APP_TIMEZONE = os.environ.get("APP_TIMEZONE", "Asia/Tehran").strip()
 
 NOOR_LOGO_URL = "https://tpjkzusrrkwppbhsmsno.supabase.co/storage/v1/object/public/logos/noor.png"
 
@@ -31,9 +37,7 @@ if not DATABASE_URL:
     st.stop()
 
 if not ADMIN_PASSWORD:
-    st.error(
-        "متغیر محیطی ADMIN_PASSWORD تنظیم نشده است. برای امنیت برنامه، حتماً یک رمز قوی تعیین کنید."
-    )
+    st.error("متغیر محیطی ADMIN_PASSWORD تنظیم نشده است.")
     st.stop()
 
 
@@ -50,81 +54,151 @@ def get_supabase_client() -> Client | None:
         st.warning(f"اتصال به Supabase ناموفق بود: {e}")
         return None
 
+
 supabase = get_supabase_client()
 
 
-# =========================
-# VIP Theme
-# =========================
-def apply_noor_theme():
-    st.markdown(
+# ==========================================
+# Theme system (light / dark / auto)
+# ==========================================
+THEME_OPTIONS = ["خودکار (زمان‌محور)", "روشن", "تاریک"]
+
+
+def get_local_hour() -> int:
+    """ساعت جاری در منطقه زمانی تنظیم‌شده (پیش‌فرض تهران)."""
+    if ZoneInfo is not None:
+        try:
+            return datetime.now(ZoneInfo(APP_TIMEZONE)).hour
+        except Exception:
+            pass
+    return datetime.now().hour
+
+
+def resolve_is_dark(choice: str) -> bool:
+    if choice == "روشن":
+        return False
+    if choice == "تاریک":
+        return True
+    hour = get_local_hour()
+    # روشن: ۷ صبح تا ۷ شب — تاریک: بقیه ساعات
+    return not (7 <= hour < 19)
+
+
+# حالت ذخیره‌شده در session (اگر نبود، پیش‌فرض خودکار)
+_current_theme_choice = st.session_state.get("theme_choice", THEME_OPTIONS[0])
+IS_DARK = resolve_is_dark(_current_theme_choice)
+
+
+def apply_noor_theme(is_dark: bool):
+    if is_dark:
+        root = """
+          --bg: #1B1F27;
+          --surface: #171A20;
+          --card: #1B1F27;
+          --border: #2B3140;
+          --gold: #D4AF37;
+          --gold2: #B9922B;
+          --text: #E7EAF2;
+          --muted: #B8BED0;
+          --muted2: #8D94AA;
+          --shadow: 0 10px 30px rgba(0,0,0,0.35);
+          --shadow2: 0 12px 34px rgba(0,0,0,0.45);
+          --sidebar-bg: linear-gradient(180deg, #141721 0%, #10131a 100%);
+          --sidebar-text: #E7EAF2;
+          --input-bg: rgba(27,31,39,0.92);
+          --input-text: #FFFFFF;
+          --card-bg: linear-gradient(180deg, rgba(27,31,39,0.92), rgba(20,24,36,0.92));
+          --badge-bg: rgba(212,175,55,0.14);
+          --vip-card-bg: linear-gradient(180deg, rgba(32,37,50,0.75), rgba(20,24,33,0.85));
+          --vip-card-shadow: 0 0 0 1px rgba(255,255,255,0.04) inset, 0 18px 45px rgba(0,0,0,0.55), 0 0 35px rgba(212,175,55,0.22);
+          --btn-text: #111111;
+          --divider: rgba(43,49,64,0.9);
+          --listbox-bg: #FFFFFF;
+          --listbox-text: #111111;
         """
+    else:
+        root = """
+          --bg: #F5F1E8;
+          --surface: #FFFFFF;
+          --card: #FFFFFF;
+          --border: #E0D9C8;
+          --gold: #B8860B;
+          --gold2: #8B6508;
+          --text: #1F1F1F;
+          --muted: #4A4A4A;
+          --muted2: #6E6E6E;
+          --shadow: 0 6px 18px rgba(120,100,50,0.10);
+          --shadow2: 0 10px 26px rgba(120,100,50,0.16);
+          --sidebar-bg: linear-gradient(180deg, #FAF7F0 0%, #F0EBE0 100%);
+          --sidebar-text: #1F1F1F;
+          --input-bg: rgba(255,255,255,0.95);
+          --input-text: #1F1F1F;
+          --card-bg: linear-gradient(180deg, #FFFFFF, #FAF8F2);
+          --badge-bg: rgba(184,134,11,0.12);
+          --vip-card-bg: linear-gradient(180deg, rgba(255,252,242,0.95), rgba(248,243,230,0.95));
+          --vip-card-shadow: 0 0 0 1px rgba(0,0,0,0.02) inset, 0 10px 30px rgba(120,100,50,0.15), 0 0 35px rgba(184,134,11,0.15);
+          --btn-text: #111111;
+          --divider: rgba(200,190,165,0.6);
+          --listbox-bg: #FFFFFF;
+          --listbox-text: #111111;
+        """
+
+    st.markdown(
+        f"""
         <style>
         @import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300;400;600;700;800;900&display=swap');
 
-        :root{
-          --bg:#1B1F27;
-          --surface:#171A20;
-          --card:#1B1F27;
-          --border:#2B3140;
-          --gold:#D4AF37;
-          --gold2:#B9922B;
-          --text:#E7EAF2;
-          --muted:#B8BED0;
-          --muted2:#8D94AA;
-          --shadow: 0 10px 30px rgba(0,0,0,0.35);
-          --shadow2: 0 12px 34px rgba(0,0,0,0.45);
-        }
+        :root {{ {root} }}
 
-        html, body, [class*="css"], .stApp{
+        html, body, [class*="css"], .stApp {{
           direction: rtl !important;
           text-align: right !important;
           font-family: "Vazirmatn", system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif !important;
           color: var(--text) !important;
           background: var(--bg) !important;
           font-size: 17px !important;
-        }
-        .stApp{ background: var(--bg) !important; }
-        header{ background: var(--bg) !important; }
-        .main{ background: var(--bg) !important; }
-        .block-container{
+        }}
+        .stApp {{ background: var(--bg) !important; }}
+        header {{ background: var(--bg) !important; }}
+        .main {{ background: var(--bg) !important; }}
+        .block-container {{
           padding-top: 1.0rem !important;
           padding-bottom: 2.2rem !important;
-        }
-        section[data-testid="stSidebar"]{
-          background: linear-gradient(180deg, #141721 0%, #10131a 100%) !important;
-          border-right:1px solid var(--border);
-        }
-        section[data-testid="stSidebar"] *{
-          color: var(--text) !important;
+        }}
+        section[data-testid="stSidebar"] {{
+          background: var(--sidebar-bg) !important;
+          border-right: 1px solid var(--border);
+        }}
+        section[data-testid="stSidebar"] * {{
+          color: var(--sidebar-text) !important;
           font-size: 15px !important;
-        }
-        label{
+        }}
+        label {{
           color: var(--gold2) !important;
           font-weight: 900 !important;
           font-size: 15px !important;
-        }
-        .stCaption, .stCaption *{
+        }}
+        .stCaption, .stCaption * {{
           color: var(--muted2) !important;
           font-size: 13px !important;
-        }
-        button[data-baseweb="tab"]{
+        }}
+        button[data-baseweb="tab"] {{
           color: var(--muted) !important;
           border-radius: 999px !important;
           background: transparent !important;
           border: 1px solid transparent !important;
           font-weight: 900 !important;
           padding: 10px 14px !important;
-        }
-        button[data-baseweb="tab"][aria-selected="true"]{
+        }}
+        button[data-baseweb="tab"][aria-selected="true"] {{
           color: #111 !important;
-          background: linear-gradient(135deg, rgba(212,175,55,0.95), rgba(185,146,43,0.95)) !important;
+          background: linear-gradient(135deg, var(--gold), var(--gold2)) !important;
           border: 1px solid rgba(212,175,55,0.35) !important;
           box-shadow: 0 8px 20px rgba(212,175,55,0.18) !important;
-        }
-        .stButton>button{
+        }}
+        .stButton>button {{
           background: linear-gradient(135deg, var(--gold), var(--gold2)) !important;
-          color: #111 !important;
+          color: var(--btn-text) !important;
           border: 0 !important;
           border-radius: 16px !important;
           font-weight: 950 !important;
@@ -132,133 +206,139 @@ def apply_noor_theme():
           font-size: 16px !important;
           box-shadow: 0 12px 28px rgba(212,175,55,0.14) !important;
           transition: transform .12s ease, box-shadow .12s ease, opacity .12s ease;
-        }
-        .stButton>button:hover{
+        }}
+        .stButton>button:hover {{
           transform: translateY(-1px);
           box-shadow: 0 16px 34px rgba(212,175,55,0.20) !important;
           opacity: 0.98;
-        }
-        .stTextInput input, .stNumberInput input, .stTextArea textarea{
-          background: rgba(27,31,39,0.92) !important;
-          color: #FFFFFF !important;
-          border: 1px solid rgba(43,49,64,0.95) !important;
+        }}
+        .stTextInput input, .stNumberInput input, .stTextArea textarea {{
+          background: var(--input-bg) !important;
+          color: var(--input-text) !important;
+          border: 1px solid var(--border) !important;
           border-radius: 16px !important;
           padding: 12px 14px !important;
           font-size: 16px !important;
           box-shadow: inset 0 0 0 1px rgba(255,255,255,0.02);
-        }
-        .stTextInput input::placeholder, .stTextArea textarea::placeholder{
+        }}
+        .stTextInput input::placeholder, .stTextArea textarea::placeholder {{
           color: var(--muted2) !important;
           opacity: 1 !important;
-        }
-        [data-baseweb="select"] > div{
-          background: rgba(27,31,39,0.92) !important;
-          border: 1px solid rgba(43,49,64,0.95) !important;
+        }}
+        [data-baseweb="select"] > div {{
+          background: var(--input-bg) !important;
+          border: 1px solid var(--border) !important;
           border-radius: 16px !important;
-        }
-        [data-baseweb="select"] span, [data-baseweb="select"] input{
-          color: #FFFFFF !important;
+        }}
+        [data-baseweb="select"] span, [data-baseweb="select"] input {{
+          color: var(--input-text) !important;
           font-size: 16px !important;
-        }
-        ul[role="listbox"]{
-          background: #FFFFFF !important;
-          border: 1px solid rgba(43,49,64,0.35) !important;
+        }}
+        ul[role="listbox"] {{
+          background: var(--listbox-bg) !important;
+          border: 1px solid var(--border) !important;
           border-radius: 16px !important;
           overflow: hidden !important;
           box-shadow: var(--shadow2) !important;
-        }
-        li[role="option"]{
-          color: #111111 !important;
+        }}
+        li[role="option"] {{
+          color: var(--listbox-text) !important;
           font-size: 16px !important;
           font-weight: 800 !important;
-        }
-        li[role="option"]:hover{
+        }}
+        li[role="option"]:hover {{
           background: #F2F2F2 !important;
           color: #111111 !important;
-        }
-        [data-baseweb="tag"]{
-          background: rgba(212,175,55,0.16) !important;
+        }}
+        [data-baseweb="tag"] {{
+          background: var(--badge-bg) !important;
           border: 1px solid rgba(212,175,55,0.40) !important;
           color: var(--gold2) !important;
           font-weight: 950 !important;
           border-radius: 999px !important;
-        }
-        .stDataFrame{
-          background: rgba(27,31,39,0.75) !important;
-          border: 1px solid rgba(43,49,64,0.95) !important;
+        }}
+        .stDataFrame {{
+          background: var(--card-bg) !important;
+          border: 1px solid var(--border) !important;
           border-radius: 18px !important;
           padding: 8px !important;
-        }
-        .noor-vip-section{ margin-top: 18px; margin-bottom: 10px; }
-        .noor-vip-title{
+        }}
+        .noor-vip-section {{ margin-top: 18px; margin-bottom: 10px; }}
+        .noor-vip-title {{
           font-size: 28px;
           font-weight: 950;
-          background: linear-gradient(90deg,#D4AF37,#FFE07A,#B8962E);
+          background: linear-gradient(90deg, var(--gold), #FFE07A, var(--gold2));
           -webkit-background-clip: text;
           -webkit-text-fill-color: transparent;
           text-shadow: 0 0 12px rgba(212,175,55,0.12);
-        }
-        .noor-vip-line{
+        }}
+        .noor-vip-line {{
           width: 64px;
           height: 4px;
           margin-top: 7px;
           border-radius: 10px;
-          background: linear-gradient(90deg,#D4AF37,#FFE07A);
+          background: linear-gradient(90deg, var(--gold), var(--gold2));
           box-shadow: 0 0 12px rgba(212,175,55,0.35);
-        }
-        .noor-vip-wrap{
+        }}
+        .noor-vip-wrap {{
           display:flex;
           flex-direction:column;
           align-items:center;
           justify-content:center;
           margin: 10px 0 18px 0;
-        }
-        .noor-vip-card{
+        }}
+        .noor-vip-card {{
           width: 210px;
           height: 210px;
           border-radius: 34px;
           padding: 18px;
-          background: linear-gradient(180deg, rgba(32,37,50,0.75), rgba(20,24,33,0.85));
+          background: var(--vip-card-bg);
           border: 1px solid rgba(212,175,55,0.30);
-          box-shadow: 0 0 0 1px rgba(255,255,255,0.04) inset, 0 18px 45px rgba(0,0,0,0.55), 0 0 35px rgba(212,175,55,0.22);
+          box-shadow: var(--vip-card-shadow);
           backdrop-filter: blur(10px);
           display:flex;
           align-items:center;
           justify-content:center;
-        }
-        .noor-vip-card img{
+        }}
+        .noor-vip-card img {{
           width: 160px;
           height: 160px;
           border-radius: 26px;
           object-fit: cover;
           box-shadow: 0 10px 30px rgba(0,0,0,0.55);
-        }
-        .noor-vip-header-title{
+        }}
+        .noor-vip-header-title {{
           margin-top: 12px;
           font-size: 34px;
           font-weight: 950;
-          background: linear-gradient(90deg, #D4AF37, #FFE07A, #B9922B);
-          -webkit-background-clip:text;
-          -webkit-text-fill-color:transparent;
-        }
-        .noor-vip-sub{
+          background: linear-gradient(90deg, var(--gold), var(--gold2));
+          -webkit-background-clip: text;
+          -webkit-text-fill-color: transparent;
+        }}
+        .noor-vip-sub {{
           margin-top: 6px;
-          color: rgba(231,234,242,0.75);
+          color: var(--muted2);
           font-size: 15px;
           font-weight: 700;
-        }
-        @media (max-width: 640px){
-          .block-container{ padding-left: 0.9rem !important; padding-right: 0.9rem !important; }
-          .noor-vip-card{ width: 190px; height: 190px; }
-          .noor-vip-card img{ width: 145px; height: 145px; }
-          .noor-vip-header-title{ font-size: 28px; }
-        }
+        }}
+        div[data-testid="stSlider"] {{
+          direction: ltr !important;
+          text-align: left !important;
+          width: 100% !important;
+        }}
+        @media (max-width: 640px) {{
+          .block-container {{ padding-left: 0.9rem !important; padding-right: 0.9rem !important; }}
+          .noor-vip-card {{ width: 190px; height: 190px; }}
+          .noor-vip-card img {{ width: 145px; height: 145px; }}
+          .noor-vip-header-title {{ font-size: 28px; }}
+        }}
         </style>
         """,
         unsafe_allow_html=True,
     )
 
-apply_noor_theme()
+
+apply_noor_theme(IS_DARK)
 
 
 def show_vip_logo():
@@ -385,7 +465,7 @@ def bedrooms_display(row) -> str:
 
 
 # =========================
-# DB connection (single user / cached)
+# DB
 # =========================
 @st.cache_resource
 def _make_conn():
@@ -481,7 +561,6 @@ def ensure_tables(conn):
         )
         cur.execute("create index if not exists idx_images_file_code on property_images(file_code);")
 
-        # سازگاری با نسخه‌های قبلی
         for stmt in (
             "alter table properties add column if not exists bedrooms integer;",
             "alter table properties add column if not exists deposit_million numeric;",
@@ -537,7 +616,6 @@ def get_property_images(file_code: str) -> pd.DataFrame:
 
 
 def delete_property_fully(file_code: str):
-    """حذف کامل فایل: تصاویر از Supabase + رکوردها از دیتابیس"""
     images_df = get_property_images(file_code)
     for _, row in images_df.iterrows():
         delete_property_image(int(row["id"]), row["image_url"])
@@ -580,12 +658,26 @@ ensure_tables(conn)
 
 
 # =========================
-# Auth (admin only)
+# Auth (admin only) + Theme toggle
 # =========================
 if "role" not in st.session_state:
     st.session_state.role = None
 
 with st.sidebar:
+    st.markdown("##### 🎨 ظاهر برنامه")
+    st.radio(
+        "تم",
+        THEME_OPTIONS,
+        key="theme_choice",
+        label_visibility="collapsed",
+    )
+    if st.session_state.get("theme_choice", THEME_OPTIONS[0]) == THEME_OPTIONS[0]:
+        _h = get_local_hour()
+        _state_txt = "تاریک 🌙" if IS_DARK else "روشن 🌞"
+        st.caption(f"منطقه: {APP_TIMEZONE} — ساعت {_h:02d}:۰۰ — حالت فعلی: {_state_txt}")
+
+    st.divider()
+
     st.header("ورود مدیر")
     if st.session_state.role != "admin":
         pwd = st.text_input("رمز مدیر", type="password", key="login_admin_pwd")
@@ -1038,7 +1130,7 @@ def admin_manage_images_tab():
     )
     if uploaded_files and st.button("📤 آپلود تصاویر", key="upload_images_btn_admin"):
         if supabase is None:
-            st.error("سرویس Supabase در دسترس نیست. متغیرهای SUPABASE_URL و SUPABASE_SERVICE_ROLE_KEY را تنظیم کنید.")
+            st.error("سرویس Supabase در دسترس نیست.")
         else:
             start_order = int(images_df["sort_order"].max()) + 1 if not images_df.empty else 0
             count_ok = 0
@@ -1125,7 +1217,7 @@ def applicants_match_query(app_row: dict) -> pd.DataFrame:
 
 def applicants_tab():
     vip_title("متقاضیان")
-    st.caption("ثبت متقاضی + لیست + مچ کردن با فایل‌ها بر اساس بودجه/نوع معامله/منطقه/نوع ملک")
+    st.caption("ثبت متقاضی + لیست + مچ کردن با فایل‌ها")
 
     with st.expander("➕ ثبت متقاضی جدید", expanded=False):
         with st.form("app_form"):
@@ -1207,7 +1299,7 @@ def applicants_tab():
     )
     if st.button("حذف متقاضی", key="delete_applicant_btn"):
         name = apps.loc[apps["id"] == delete_id, "full_name"].iloc[0]
-        st.warning(f"آیا از حذف «{name}» مطمئن هستید؟ این عملیات غیرقابل بازگشت است.")
+        st.warning(f"آیا از حذف «{name}» مطمئن هستید؟")
         col1, col2 = st.columns(2)
         if col1.button("بله، حذف شود", key="confirm_delete_yes"):
             with conn.cursor() as cur:
@@ -1286,3 +1378,8 @@ with t6:
     st.write("قیمت‌ها بر حسب **میلیون** هستند. مثال: **۵ میلیارد = ۵۰۰۰**")
     st.write("فیلدهای رهن و اجاره فقط برای فایل‌های نوع «رهن و اجاره» کاربرد دارند.")
     st.write("هنگام حذف فایل، تصاویر آن نیز از Supabase Storage پاک می‌شوند.")
+    st.write("در نوار کناری می‌توانید تم را بین روشن / تاریک / خودکار تغییر دهید.")
+    st.caption(
+        f"حالت خودکار: روشن از ۷ صبح تا ۷ شب به وقت {APP_TIMEZONE} — "
+        "برای تغییر منطقه زمانی، متغیر APP_TIMEZONE را تنظیم کنید."
+    )
