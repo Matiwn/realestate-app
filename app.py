@@ -65,7 +65,6 @@ THEME_OPTIONS = ["خودکار (زمان‌محور)", "روشن", "تاریک"]
 
 
 def get_local_hour() -> int:
-    """ساعت جاری در منطقه زمانی تنظیم‌شده (پیش‌فرض تهران)."""
     if ZoneInfo is not None:
         try:
             return datetime.now(ZoneInfo(APP_TIMEZONE)).hour
@@ -80,11 +79,9 @@ def resolve_is_dark(choice: str) -> bool:
     if choice == "تاریک":
         return True
     hour = get_local_hour()
-    # روشن: ۷ صبح تا ۷ شب — تاریک: بقیه ساعات
     return not (7 <= hour < 19)
 
 
-# حالت ذخیره‌شده در session (اگر نبود، پیش‌فرض خودکار)
 _current_theme_choice = st.session_state.get("theme_choice", THEME_OPTIONS[0])
 IS_DARK = resolve_is_dark(_current_theme_choice)
 
@@ -833,25 +830,79 @@ def upsert_properties(conn, df: pd.DataFrame) -> int:
 
 
 # =========================
-# Admin UI — Files list
+# Admin UI — Files table (editable + bulk delete)
 # =========================
-def admin_files_list_tab():
-    vip_title("لیست فایل‌ها")
+def _to_num(v):
+    if v is None:
+        return None
+    try:
+        if pd.isna(v):
+            return None
+    except (TypeError, ValueError):
+        pass
+    try:
+        return float(v)
+    except Exception:
+        return None
+
+
+def _to_int(v):
+    n = _to_num(v)
+    return None if n is None else int(n)
+
+
+def _is_blank(v):
+    if v is None:
+        return True
+    try:
+        if pd.isna(v):
+            return True
+    except (TypeError, ValueError):
+        pass
+    if isinstance(v, str) and not v.strip():
+        return True
+    return False
+
+
+def _render_files_table(deal_filter, prefix: str):
     regions, ptypes = fetch_filter_values(DATABASE_URL)
 
     c1, c2, c3 = st.columns([1.3, 1, 0.8])
     with c1:
-        q = st.text_input("جستجو", placeholder="کد فایل / منطقه / نوع ملک ...", key="ad_q")
+        q = st.text_input(
+            "جستجو",
+            placeholder="کد فایل / منطقه / نوع ملک ...",
+            key=f"{prefix}_q",
+        )
     with c2:
-        deal = st.selectbox("نوع معامله", ["همه", "خرید و فروش", "رهن و اجاره"], key="ad_deal")
+        if deal_filter is None:
+            deal = st.selectbox(
+                "نوع معامله",
+                ["همه", "خرید و فروش", "رهن و اجاره"],
+                key=f"{prefix}_deal",
+            )
+        else:
+            st.text_input(
+                "نوع معامله",
+                value=deal_filter,
+                disabled=True,
+                key=f"{prefix}_deal_ro",
+            )
+            deal = deal_filter
     with c3:
-        page_size = st.selectbox("تعداد در صفحه", [20, 50, 100, 200], index=1, key="ad_pagesize")
+        page_size = st.selectbox(
+            "تعداد در صفحه", [20, 50, 100, 200], index=1, key=f"{prefix}_ps"
+        )
 
     r1, r2 = st.columns([1, 1])
     with r1:
-        sel_regions = st.multiselect("فیلتر منطقه", options=regions, default=[], key="ad_ms_region")
+        sel_regions = st.multiselect(
+            "فیلتر منطقه", options=regions, default=[], key=f"{prefix}_ms_region"
+        )
     with r2:
-        sel_ptypes = st.multiselect("فیلتر نوع ملک", options=ptypes, default=[], key="ad_ms_ptype")
+        sel_ptypes = st.multiselect(
+            "فیلتر نوع ملک", options=ptypes, default=[], key=f"{prefix}_ms_ptype"
+        )
 
     where = ["1=1"]
     params = []
@@ -859,7 +910,10 @@ def admin_files_list_tab():
         like = f"%{q.strip()}%"
         where.append("(file_code ILIKE %s OR region ILIKE %s OR property_type ILIKE %s)")
         params += [like, like, like]
-    if deal != "همه":
+    if deal_filter is not None:
+        where.append("lower(trim(deal_type)) = lower(trim(%s))")
+        params.append(deal_filter)
+    elif deal != "همه":
         where.append("lower(trim(deal_type)) = lower(trim(%s))")
         params.append(deal)
     if sel_regions:
@@ -872,7 +926,9 @@ def admin_files_list_tab():
     where_sql = " and ".join(where)
 
     count_df = pd.read_sql_query(
-        f"select count(*) as c from properties where {where_sql}", conn, params=tuple(params)
+        f"select count(*) as c from properties where {where_sql}",
+        conn,
+        params=tuple(params),
     )
     total = int(count_df.iloc[0]["c"])
     if total == 0:
@@ -882,17 +938,24 @@ def admin_files_list_tab():
     total_pages = max(1, (total + page_size - 1) // page_size)
     pc1, pc2 = st.columns([1, 3])
     with pc1:
-        page = st.number_input("صفحه", min_value=1, max_value=total_pages, value=1, step=1, key="ad_page")
+        page = st.number_input(
+            "صفحه",
+            min_value=1,
+            max_value=total_pages,
+            value=1,
+            step=1,
+            key=f"{prefix}_page",
+        )
     with pc2:
         st.caption(f"مجموع {total} فایل — صفحه {page} از {total_pages}")
 
     offset = (page - 1) * page_size
 
-    df = pd.read_sql_query(
+    base = pd.read_sql_query(
         f"""
         select file_code, deal_type, property_type, region, area_m2, bedrooms,
                price_million, deposit_million, rent_million,
-               owner_name, owner_phone, description, updated_at
+               owner_name, owner_phone, description
         from properties
         where {where_sql}
         order by updated_at desc nulls last
@@ -902,39 +965,227 @@ def admin_files_list_tab():
         params=tuple(params + [int(page_size), int(offset)]),
     )
 
-    if df.empty:
+    if base.empty:
         st.info("در این صفحه فایلی نیست.")
         return
 
-    df = df.copy()
-    df["خواب"] = df.apply(lambda r: bedrooms_display(r.to_dict()), axis=1)
-    df["قیمت"] = df["price_million"].apply(billion_str_from_million)
-    df["رهن"] = df["deposit_million"].apply(billion_str_from_million)
-    df["اجاره"] = df["rent_million"].apply(
-        lambda x: f"{float(x):.0f} میلیون"
-        if x is not None and not (isinstance(x, float) and pd.isna(x))
-        else ""
-    )
-
-    show = df.rename(
-        columns={
-            "file_code": "کد فایل",
-            "deal_type": "نوع معامله",
-            "property_type": "نوع ملک",
-            "region": "منطقه",
-            "area_m2": "متراژ",
-            "owner_name": "مالک",
-            "owner_phone": "شماره مالک",
-            "description": "توضیحات",
-            "updated_at": "آپدیت",
+    display = pd.DataFrame(
+        {
+            "انتخاب": [False] * len(base),
+            "کد فایل": base["file_code"].fillna("").astype(str),
+            "نوع معامله": base["deal_type"].fillna("خرید و فروش").astype(str),
+            "نوع ملک": base["property_type"].fillna("").astype(str),
+            "منطقه": base["region"].fillna("").astype(str),
+            "متراژ": pd.to_numeric(base["area_m2"], errors="coerce"),
+            "خواب": pd.to_numeric(base["bedrooms"], errors="coerce"),
+            "قیمت (میلیون)": pd.to_numeric(base["price_million"], errors="coerce"),
+            "رهن (میلیون)": pd.to_numeric(base["deposit_million"], errors="coerce"),
+            "اجاره (میلیون)": pd.to_numeric(base["rent_million"], errors="coerce"),
+            "مالک": base["owner_name"].fillna("").astype(str),
+            "شماره مالک": base["owner_phone"].fillna("").astype(str),
+            "توضیحات": base["description"].fillna("").astype(str),
         }
     )
-    cols = [
-        "کد فایل", "نوع معامله", "نوع ملک", "منطقه", "متراژ", "خواب",
-        "قیمت", "رهن", "اجاره", "مالک", "شماره مالک", "توضیحات", "آپدیت",
-    ]
-    cols = [c for c in cols if c in show.columns]
-    st.dataframe(show[cols], use_container_width=True, hide_index=True)
+
+    ver_key = f"{prefix}_editor_ver"
+    if ver_key not in st.session_state:
+        st.session_state[ver_key] = 0
+
+    editor_key = f"{prefix}_editor_{page}_{st.session_state[ver_key]}"
+
+    edited = st.data_editor(
+        display,
+        hide_index=True,
+        use_container_width=True,
+        key=editor_key,
+        num_rows="fixed",
+        column_config={
+            "انتخاب": st.column_config.CheckboxColumn(
+                "انتخاب", width="small", help="برای حذف گروهی، تیک بزنید"
+            ),
+            "کد فایل": st.column_config.TextColumn(
+                "کد فایل", disabled=True, width="small"
+            ),
+            "نوع معامله": st.column_config.SelectboxColumn(
+                "نوع معامله",
+                options=["خرید و فروش", "رهن و اجاره"],
+                required=True,
+                width="small",
+            ),
+            "نوع ملک": st.column_config.TextColumn("نوع ملک", width="small"),
+            "منطقه": st.column_config.TextColumn("منطقه", width="small"),
+            "متراژ": st.column_config.NumberColumn(
+                "متراژ", min_value=0.0, step=1.0, format="%.0f"
+            ),
+            "خواب": st.column_config.NumberColumn(
+                "خواب", min_value=0, step=1, format="%.0f"
+            ),
+            "قیمت (میلیون)": st.column_config.NumberColumn(
+                "قیمت (میلیون)", min_value=0.0, step=50.0, format="%.0f"
+            ),
+            "رهن (میلیون)": st.column_config.NumberColumn(
+                "رهن (میلیون)", min_value=0.0, step=50.0, format="%.0f"
+            ),
+            "اجاره (میلیون)": st.column_config.NumberColumn(
+                "اجاره (میلیون)", min_value=0.0, step=1.0, format="%.0f"
+            ),
+            "مالک": st.column_config.TextColumn("مالک"),
+            "شماره مالک": st.column_config.TextColumn("شماره مالک"),
+            "توضیحات": st.column_config.TextColumn("توضیحات", width="large"),
+        },
+    )
+
+    # ---------- تشخیص تغییرات ----------
+    original = display.drop(columns=["انتخاب"]).reset_index(drop=True)
+    current = edited.drop(columns=["انتخاب"]).reset_index(drop=True)
+
+    changed_idx = []
+    for i in range(len(current)):
+        for col in current.columns:
+            ov = original.at[i, col]
+            nv = current.at[i, col]
+            o_blank = _is_blank(ov)
+            n_blank = _is_blank(nv)
+            if o_blank and n_blank:
+                continue
+            if o_blank != n_blank:
+                changed_idx.append(i)
+                break
+            # عددی
+            try:
+                of = float(ov) if not isinstance(ov, str) else None
+                nf = float(nv) if not isinstance(nv, str) else None
+            except Exception:
+                of = nf = None
+            if of is not None and nf is not None:
+                if abs(of - nf) > 1e-6:
+                    changed_idx.append(i)
+                    break
+                continue
+            if str(ov).strip() != str(nv).strip():
+                changed_idx.append(i)
+                break
+
+    # ---------- ذخیره تغییرات ----------
+    if changed_idx:
+        st.info(f"✏️ {len(changed_idx)} ردیف تغییر کرده است.")
+
+        if st.button(
+            "💾 ذخیره تغییرات",
+            key=f"{prefix}_save_btn_{page}",
+            type="primary",
+        ):
+            updated = 0
+            with conn.cursor() as cur:
+                for i in changed_idx:
+                    row = current.iloc[i]
+                    fc = str(row["کد فایل"]).strip()
+                    if not fc:
+                        continue
+                    try:
+                        cur.execute(
+                            """
+                            update properties set
+                              deal_type=%s, property_type=%s, region=%s,
+                              area_m2=%s, bedrooms=%s,
+                              price_million=%s, deposit_million=%s, rent_million=%s,
+                              owner_name=%s, owner_phone=%s, description=%s,
+                              updated_at=now()
+                            where file_code=%s
+                            """,
+                            (
+                                normalize_deal_type(row["نوع معامله"]),
+                                normalize_text(row["نوع ملک"]),
+                                normalize_text(row["منطقه"]),
+                                _to_num(row["متراژ"]),
+                                _to_int(row["خواب"]),
+                                _to_num(row["قیمت (میلیون)"]),
+                                _to_num(row["رهن (میلیون)"]),
+                                _to_num(row["اجاره (میلیون)"]),
+                                normalize_text(row["مالک"]),
+                                normalize_text(row["شماره مالک"]),
+                                normalize_text(row["توضیحات"]),
+                                fc,
+                            ),
+                        )
+                        updated += 1
+                    except Exception as e:
+                        st.error(f"خطا در ذخیره {fc}: {e}")
+            if updated:
+                clear_caches()
+                st.session_state[ver_key] += 1
+                st.success(f"{updated} فایل بروزرسانی شد.")
+                st.rerun()
+
+    # ---------- حذف گروهی ----------
+    selected = edited[edited["انتخاب"] == True]
+    n_selected = len(selected)
+
+    pending_key = f"{prefix}_pending_del"
+    if n_selected == 0 and st.session_state.get(pending_key):
+        st.session_state[pending_key] = None
+
+    if n_selected > 0:
+        st.warning(f"⚠️ {n_selected} فایل انتخاب شده است.")
+        pending = st.session_state.get(pending_key)
+
+        if not pending:
+            if st.button(
+                f"🗑 حذف {n_selected} فایل انتخاب‌شده",
+                key=f"{prefix}_del_btn_{page}",
+                type="secondary",
+            ):
+                st.session_state[pending_key] = (
+                    selected["کد فایل"].astype(str).tolist()
+                )
+                st.rerun()
+        else:
+            st.error(
+                f"**آیا از حذف {len(pending)} فایل مطمئنید؟** "
+                "این عملیات غیرقابل بازگشت است و تصاویر آن‌ها نیز از Supabase پاک می‌شود."
+            )
+            st.code("، ".join(pending))
+
+            cc1, cc2 = st.columns(2)
+            if cc1.button(
+                "✅ بله، حذف شود",
+                key=f"{prefix}_confirm_del_{page}",
+                type="primary",
+            ):
+                deleted = 0
+                for fc in pending:
+                    try:
+                        delete_property_fully(fc)
+                        deleted += 1
+                    except Exception as e:
+                        st.error(f"خطا در حذف {fc}: {e}")
+                clear_caches()
+                st.session_state[pending_key] = None
+                st.session_state[ver_key] += 1
+                st.success(f"{deleted} فایل حذف شد.")
+                st.rerun()
+
+            if cc2.button("❌ انصراف", key=f"{prefix}_cancel_del_{page}"):
+                st.session_state[pending_key] = None
+                st.rerun()
+
+
+def admin_files_list_tab():
+    vip_title("لیست فایل‌ها")
+    st.caption(
+        "📝 جداول قابل ویرایش هستند — هر فیلدی را تغییر دهید و روی «ذخیره تغییرات» بزنید. "
+        "برای حذف، ردیف‌ها را تیک بزنید و دکمهٔ حذف گروهی را بزنید."
+    )
+
+    tab_sale, tab_rent, tab_all = st.tabs(
+        ["🏠 خرید و فروش", "🔑 رهن و اجاره", "📋 همه فایل‌ها"]
+    )
+    with tab_sale:
+        _render_files_table(deal_filter="خرید و فروش", prefix="sale")
+    with tab_rent:
+        _render_files_table(deal_filter="رهن و اجاره", prefix="rent")
+    with tab_all:
+        _render_files_table(deal_filter=None, prefix="all")
 
 
 # =========================
@@ -1378,7 +1629,17 @@ with t6:
     st.write("قیمت‌ها بر حسب **میلیون** هستند. مثال: **۵ میلیارد = ۵۰۰۰**")
     st.write("فیلدهای رهن و اجاره فقط برای فایل‌های نوع «رهن و اجاره» کاربرد دارند.")
     st.write("هنگام حذف فایل، تصاویر آن نیز از Supabase Storage پاک می‌شوند.")
-    st.write("در نوار کناری می‌توانید تم را بین روشن / تاریک / خودکار تغییر دهید.")
+    st.write(
+        "در تب «لیست فایل‌ها»، سه زیرتب وجود دارد: **خرید و فروش**، **رهن و اجاره** و **همه فایل‌ها**. "
+        "هر جدول قابل ویرایش است — سلول‌ها را مستقیم تغییر دهید و «ذخیره تغییرات» بزنید."
+    )
+    st.write(
+        "برای حذف گروهی، ردیف‌های موردنظر را در ستون «انتخاب» تیک بزنید و دکمهٔ حذف را بزنید. "
+        "برای امنیت، دو مرحله تایید می‌گیرد."
+    )
+    st.write(
+        "در نوار کناری می‌توانید تم را بین روشن / تاریک / خودکار تغییر دهید."
+    )
     st.caption(
         f"حالت خودکار: روشن از ۷ صبح تا ۷ شب به وقت {APP_TIMEZONE} — "
         "برای تغییر منطقه زمانی، متغیر APP_TIMEZONE را تنظیم کنید."
