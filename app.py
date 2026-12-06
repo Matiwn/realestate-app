@@ -224,6 +224,44 @@ def apply_noor_theme(is_dark: bool):
           .pc-price {{ font-size: 15px; }}
           .pc-chip {{ font-size: 11px; padding: 2px 7px; }}
         }}
+
+        /* ======= Applicant cards ======= */
+        .applicant-card {{
+          background: var(--card-bg); border: 1px solid var(--border);
+          border-radius: 16px; padding: 14px; box-shadow: var(--shadow);
+        }}
+        .ac-head {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }}
+        .ac-name {{ font-size: 16px; font-weight: 900; color: var(--text); }}
+        .ac-phone {{ font-size: 12px; color: var(--muted2); margin-top: 3px; }}
+        .ac-badge {{
+          display: inline-block; background: var(--badge-bg); color: var(--gold2) !important;
+          padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 900;
+          border: 1px solid rgba(212,175,55,0.35); white-space: nowrap;
+        }}
+        .ac-meta {{ margin-top: 10px; display: flex; flex-wrap: wrap; gap: 5px; }}
+        .ac-chip {{
+          display: inline-block; padding: 3px 9px; border-radius: 999px;
+          background: var(--chip-bg); border: 1px solid var(--border);
+          font-size: 11px; font-weight: 800; color: var(--text);
+        }}
+        .ac-budget {{ margin-top: 10px; font-size: 13px; color: var(--muted); font-weight: 700; }}
+        .ac-matches {{ margin-top: 12px; font-size: 13px; color: var(--muted); }}
+        .ac-match-count {{ font-size: 18px; font-weight: 950; color: var(--gold); }}
+        .match-panel-title {{
+          margin-top: 10px; padding: 10px 12px;
+          background: var(--badge-bg); border-radius: 12px;
+          font-weight: 900; color: var(--gold2) !important;
+          border: 1px solid rgba(212,175,55,0.35);
+        }}
+        .match-panel-contact {{ margin: 8px 0 12px 0; font-size: 14px; color: var(--muted); }}
+        .match-card {{
+          background: var(--card-bg2); border: 1px solid var(--border);
+          border-radius: 12px; padding: 10px 12px; margin-bottom: 8px;
+        }}
+        .mc-head {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }}
+        .mc-code {{ font-size: 11px; color: var(--muted2); margin-top: 4px; font-weight: 800; }}
+        .mc-amount {{ font-size: 14px; font-weight: 950; color: var(--gold); text-align: left; white-space: nowrap; }}
+        .mc-region {{ margin-top: 6px; font-size: 12px; color: var(--muted); font-weight: 700; }}
         </style>
         """,
         unsafe_allow_html=True,
@@ -359,6 +397,17 @@ def bedrooms_display(row) -> str:
         return "" if bi <= 0 else str(bi)
     except Exception:
         return ""
+
+
+def parse_multi(text) -> list:
+    if text is None:
+        return []
+    try:
+        if pd.isna(text):
+            return []
+    except (TypeError, ValueError):
+        pass
+    return [normalize_text(x) for x in str(text).split(",") if normalize_text(x)]
 
 
 # =========================
@@ -688,7 +737,7 @@ def upsert_properties(conn, df: pd.DataFrame) -> int:
 
 
 # =========================
-# Card rendering
+# Property cards
 # =========================
 def _card_front_html(r: dict) -> str:
     code = safe_html(r.get("file_code", ""))
@@ -922,7 +971,6 @@ def _render_one_card(r: dict, prefix: str):
             st.rerun()
         return
 
-    # Back
     st.markdown(_card_back_html(r), unsafe_allow_html=True)
 
     c1, c2 = st.columns(2)
@@ -940,7 +988,6 @@ def _render_one_card(r: dict, prefix: str):
     if st.session_state.get(edit_key):
         _render_card_edit_form(code, prefix)
 
-    # Delete
     if st.session_state.get(pending_key):
         st.error(f"⚠️ آیا از حذف «{code}» مطمئنید؟ تصاویر هم پاک می‌شوند.")
         cc1, cc2 = st.columns(2)
@@ -1053,7 +1100,6 @@ def _render_files_cards(deal_filter, prefix: str):
 def admin_files_list_tab():
     vip_title("لیست فایل‌ها")
     st.caption("👁 روی هر کارت «جزئیات» بزنید تا پشت کارت با تمام اطلاعات باز شود.")
-
     tab_sale, tab_rent, tab_all = st.tabs(["🏠 خرید و فروش", "🔑 رهن و اجاره", "📋 همه فایل‌ها"])
     with tab_sale:
         _render_files_cards(deal_filter="خرید و فروش", prefix="sale")
@@ -1199,7 +1245,7 @@ def admin_add_edit_property_tab():
 
 
 # =========================
-# Images / Excel / Applicants
+# Images / Excel
 # =========================
 def admin_manage_images_tab():
     vip_title("مدیریت تصاویر")
@@ -1265,128 +1311,355 @@ def admin_upload_tab():
         st.rerun()
 
 
-def applicants_match_query(app_row: dict) -> pd.DataFrame:
+# =========================
+# Applicants (upgraded)
+# =========================
+def match_applicant(app_row: dict, limit: int = 100) -> pd.DataFrame:
     where = ["1=1"]
     params = []
-    deal = normalize_text(app_row.get("deal_type"))
+
+    deal = normalize_deal_type(app_row.get("deal_type"))
     if deal:
         where.append("lower(trim(deal_type)) = lower(trim(%s))")
         params.append(deal)
-    region = normalize_text(app_row.get("region"))
-    if region:
-        where.append("lower(trim(region)) = lower(trim(%s))")
-        params.append(region)
-    ptype = normalize_text(app_row.get("desired_property_type"))
-    if ptype:
-        where.append("lower(trim(property_type)) = lower(trim(%s))")
-        params.append(ptype)
+
+    regions = parse_multi(app_row.get("region"))
+    if regions:
+        ph = ",".join(["%s"] * len(regions))
+        where.append(f"lower(trim(region)) IN ({ph})")
+        params.extend([r.lower() for r in regions])
+
+    ptypes = parse_multi(app_row.get("desired_property_type"))
+    if ptypes:
+        ph = ",".join(["%s"] * len(ptypes))
+        where.append(f"lower(trim(property_type)) IN ({ph})")
+        params.extend([p.lower() for p in ptypes])
+
     bmin = app_row.get("budget_min_million")
-    bmax = app_row.get("budget_max_million")
     if bmin is not None and not (isinstance(bmin, float) and pd.isna(bmin)):
-        where.append("price_million is not null and price_million >= %s")
-        params.append(float(bmin))
+        try:
+            v = float(bmin)
+            if v > 0:
+                where.append("price_million is not null and price_million >= %s")
+                params.append(v)
+        except Exception:
+            pass
+
+    bmax = app_row.get("budget_max_million")
     if bmax is not None and not (isinstance(bmax, float) and pd.isna(bmax)):
-        where.append("price_million is not null and price_million <= %s")
-        params.append(float(bmax))
+        try:
+            v = float(bmax)
+            if v > 0:
+                where.append("price_million is not null and price_million <= %s")
+                params.append(v)
+        except Exception:
+            pass
+
     bedmin = app_row.get("bedrooms_min")
     if bedmin is not None and not (isinstance(bedmin, float) and pd.isna(bedmin)):
-        where.append("(bedrooms is null OR bedrooms >= %s)")
-        params.append(int(bedmin))
-    return pd.read_sql_query(f"""
+        try:
+            v = int(float(bedmin))
+            if v > 0:
+                where.append("(bedrooms is null OR bedrooms >= %s)")
+                params.append(v)
+        except Exception:
+            pass
+
+    q = f"""
         select file_code, deal_type, region, property_type, bedrooms, area_m2,
-               price_million, deposit_million, rent_million, parking, storage, elevator, description
-        from properties where {" and ".join(where)}
-        order by updated_at desc nulls last limit 80
-    """, conn, params=tuple(params))
+               price_million, deposit_million, rent_million, parking, storage, elevator,
+               description, updated_at
+        from properties
+        where {" and ".join(where)}
+        order by updated_at desc nulls last
+        limit {int(limit)}
+    """
+    return pd.read_sql_query(q, conn, params=tuple(params))
+
+
+def _applicant_summary_html(app: dict, match_count: int) -> str:
+    name = safe_html(app.get("full_name") or "بدون نام")
+    phone = safe_html(app.get("phone") or "—")
+    deal = safe_html(normalize_deal_type(app.get("deal_type")) or "—")
+
+    regions = parse_multi(app.get("region"))
+    ptypes = parse_multi(app.get("desired_property_type"))
+
+    regions_str = " • ".join(safe_html(r) for r in regions) if regions else "همه مناطق"
+    ptypes_str = " • ".join(safe_html(p) for p in ptypes) if ptypes else "همه انواع"
+
+    bmin = app.get("budget_min_million")
+    bmax = app.get("budget_max_million")
+    budget_parts = []
+    if bmin is not None and not (isinstance(bmin, float) and pd.isna(bmin)) and float(bmin) > 0:
+        budget_parts.append(f"از {int(float(bmin)):,}")
+    if bmax is not None and not (isinstance(bmax, float) and pd.isna(bmax)) and float(bmax) > 0:
+        budget_parts.append(f"تا {int(float(bmax)):,}")
+    budget = " ".join(budget_parts) + " میلیون" if budget_parts else "بدون محدودیت"
+
+    bedmin = app.get("bedrooms_min")
+    bed_html = ""
+    if bedmin is not None and not (isinstance(bedmin, float) and pd.isna(bedmin)) and int(bedmin) > 0:
+        bed_html = f'<span class="ac-chip">🛏 حداقل {int(bedmin)} خواب</span>'
+
+    return f"""
+    <div class="applicant-card">
+      <div class="ac-head">
+        <div>
+          <div class="ac-name">{name}</div>
+          <div class="ac-phone">📞 {phone}</div>
+        </div>
+        <div class="ac-badge">{deal}</div>
+      </div>
+      <div class="ac-meta">
+        <span class="ac-chip">📍 {regions_str}</span>
+        <span class="ac-chip">🏠 {ptypes_str}</span>
+        {bed_html}
+      </div>
+      <div class="ac-budget">💰 {safe_html(budget)}</div>
+      <div class="ac-matches">
+        <span class="ac-match-count">{match_count}</span> مورد مناسب پیدا شد
+      </div>
+    </div>
+    """
+
+
+def _property_mini_card_html(prop: dict) -> str:
+    code = safe_html(prop.get("file_code") or "")
+    ptype = safe_html(prop.get("property_type") or "ملک")
+    region = safe_html(prop.get("region") or "—")
+    deal = normalize_deal_type(prop.get("deal_type") or "")
+
+    area = prop.get("area_m2")
+    area_str = ""
+    try:
+        if area is not None and not (isinstance(area, float) and pd.isna(area)):
+            area_str = f"{int(float(area))} متر"
+    except Exception:
+        pass
+
+    bed = bedrooms_display(prop)
+    price = billion_str_from_million(prop.get("price_million"))
+    deposit = billion_str_from_million(prop.get("deposit_million"))
+    rent = prop.get("rent_million")
+    rent_str = ""
+    try:
+        if rent is not None and not (isinstance(rent, float) and pd.isna(rent)):
+            rent_str = f"{int(float(rent))} میلیون"
+    except Exception:
+        pass
+
+    parking = safe_html(prop.get("parking") or "")
+    storage = safe_html(prop.get("storage") or "")
+    elevator = safe_html(prop.get("elevator") or "")
+
+    if deal == "رهن و اجاره" and (deposit or rent_str):
+        parts = []
+        if deposit:
+            parts.append(f"رهن: {deposit}")
+        if rent_str:
+            parts.append(f"اجاره: {rent_str}")
+        amount_html = " • ".join(parts)
+    else:
+        amount_html = price or "—"
+
+    chips = []
+    if area_str:
+        chips.append(f"📐 {area_str}")
+    if bed:
+        chips.append(f"🛏 {bed} خواب")
+    if parking:
+        chips.append(f"🚗 {parking}")
+    if storage:
+        chips.append(f"📦 {storage}")
+    if elevator:
+        chips.append(f"🛗 {elevator}")
+    chips_html = "".join(f'<span class="ac-chip">{c}</span>' for c in chips)
+
+    return f"""
+    <div class="match-card">
+      <div class="mc-head">
+        <div>
+          <div class="ac-badge">{ptype}</div>
+          <div class="mc-code">کد: {code}</div>
+        </div>
+        <div class="mc-amount">{amount_html}</div>
+      </div>
+      <div class="mc-region">📍 {region}</div>
+      <div class="ac-meta">{chips_html}</div>
+    </div>
+    """
+
+
+def _render_applicant_block(app: dict, matches_df: pd.DataFrame, index: int):
+    aid = int(app["id"])
+    expand_key = f"app_expand_{aid}"
+    match_count = len(matches_df)
+
+    st.markdown(_applicant_summary_html(app, match_count), unsafe_allow_html=True)
+
+    if match_count > 0:
+        if st.button(
+            f"👁 مشاهده {match_count} مورد مناسب",
+            key=f"app_btn_{aid}",
+            use_container_width=True,
+        ):
+            st.session_state[expand_key] = not st.session_state.get(expand_key, False)
+            st.rerun()
+    else:
+        st.button("موردی یافت نشد", key=f"app_btn_{aid}", use_container_width=True, disabled=True)
+
+    if st.session_state.get(expand_key, False) and match_count > 0:
+        st.markdown(
+            f"<div class='match-panel-title'>📋 موارد مناسب برای «{safe_html(app.get('full_name') or '')}»</div>",
+            unsafe_allow_html=True,
+        )
+        st.markdown(
+            f"<div class='match-panel-contact'>📞 تماس: <b>{safe_html(app.get('phone') or '—')}</b></div>",
+            unsafe_allow_html=True,
+        )
+        if app.get("notes"):
+            st.caption(f"📝 یادداشت: {app['notes']}")
+
+        for m in matches_df.head(5).to_dict("records"):
+            st.markdown(_property_mini_card_html(m), unsafe_allow_html=True)
+
+        if match_count > 5:
+            st.caption(f"و {match_count - 5} مورد دیگر...")
 
 
 def applicants_tab():
     vip_title("متقاضیان")
-    with st.expander("➕ ثبت متقاضی جدید"):
-        with st.form("app_form"):
-            full_name = st.text_input("نام", key="app_name")
-            phone = st.text_input("شماره تماس", key="app_phone")
-            deal_type = st.selectbox("نوع معامله", ["خرید و فروش", "رهن و اجاره"], key="app_deal")
-            desired_property_type = st.text_input("نوع ملک", key="app_ptype")
-            region = st.text_input("منطقه", key="app_region")
+
+    with st.expander("➕ ثبت متقاضی جدید", expanded=False):
+        regions_all, ptypes_all = fetch_filter_values(DATABASE_URL)
+
+        with st.form("app_form", clear_on_submit=True):
+            c1, c2 = st.columns(2)
+            with c1:
+                full_name = st.text_input("نام و نام خانوادگی *", key="app_name")
+            with c2:
+                phone = st.text_input("شماره تماس *", key="app_phone")
+
+            deal_type = st.selectbox(
+                "نوع معامله *", ["خرید و فروش", "رهن و اجاره"], key="app_deal"
+            )
+
+            st.markdown("**📍 مناطق موردنظر** — خالی = همهٔ مناطق")
+            sel_regions = st.multiselect(
+                "مناطق", options=regions_all, default=[], key="app_regions"
+            )
+
+            st.markdown("**🏠 نوع ملک موردنظر** — خالی = همهٔ انواع")
+            sel_ptypes = st.multiselect(
+                "نوع ملک", options=ptypes_all, default=[], key="app_ptypes"
+            )
+
+            st.markdown("**💰 بودجه (میلیون تومان)**")
             c1, c2, c3 = st.columns(3)
             with c1:
-                budget_min = st.number_input("حداقل بودجه", min_value=0.0, value=0.0, step=50.0, key="app_bmin")
+                budget_min = st.number_input(
+                    "حداقل بودجه", min_value=0.0, value=0.0, step=50.0, key="app_bmin"
+                )
             with c2:
-                budget_max = st.number_input("حداکثر بودجه", min_value=0.0, value=5000.0, step=50.0, key="app_bmax")
+                budget_max = st.number_input(
+                    "حداکثر بودجه", min_value=0.0, value=5000.0, step=50.0, key="app_bmax"
+                )
             with c3:
-                bedrooms_min = st.number_input("حداقل خواب", min_value=0, value=0, step=1, key="app_bedmin")
-            notes = st.text_area("توضیحات", key="app_notes")
-            if st.form_submit_button("ثبت"):
-                with conn.cursor() as cur:
-                    cur.execute("""
-                        insert into applicants(full_name, phone, deal_type, desired_property_type, region,
-                                               budget_min_million, budget_max_million, bedrooms_min, notes,
-                                               created_at, updated_at)
-                        values (%s,%s,%s,%s,%s,%s,%s,%s,%s, now(), now())
-                    """, (
-                        normalize_text(full_name), normalize_text(phone),
-                        normalize_deal_type(deal_type), normalize_text(desired_property_type),
-                        normalize_text(region), float(budget_min) if budget_min else 0.0,
-                        float(budget_max) if budget_max else None,
-                        int(bedrooms_min) if bedrooms_min else 0, normalize_text(notes),
-                    ))
-                st.success("ثبت شد.")
-                st.rerun()
+                bedrooms_min = st.number_input(
+                    "حداقل خواب", min_value=0, value=0, step=1, key="app_bedmin"
+                )
 
-    apps = pd.read_sql_query("""
+            notes = st.text_area("توضیحات/نیازها", key="app_notes")
+
+            if st.form_submit_button("📝 ثبت متقاضی"):
+                if not normalize_text(full_name) or not normalize_text(phone):
+                    st.error("نام و شمارهٔ تماس الزامی است.")
+                else:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            insert into applicants(
+                                full_name, phone, deal_type, desired_property_type, region,
+                                budget_min_million, budget_max_million, bedrooms_min,
+                                notes, created_at, updated_at
+                            )
+                            values (%s,%s,%s,%s,%s,%s,%s,%s,%s, now(), now())
+                            """,
+                            (
+                                normalize_text(full_name),
+                                normalize_text(phone),
+                                normalize_deal_type(deal_type),
+                                ",".join(sel_ptypes),
+                                ",".join(sel_regions),
+                                float(budget_min) if budget_min else 0.0,
+                                float(budget_max) if budget_max else None,
+                                int(bedrooms_min) if bedrooms_min else 0,
+                                normalize_text(notes),
+                            ),
+                        )
+                    st.success("متقاضی ثبت شد.")
+                    st.rerun()
+
+    apps_df = pd.read_sql_query(
+        """
         select id, full_name, phone, deal_type, desired_property_type, region,
                budget_min_million, budget_max_million, bedrooms_min, notes, created_at
-        from applicants order by created_at desc limit 200
-    """, conn)
-    if apps.empty:
-        st.info("متقاضی ثبت نشده.")
+        from applicants
+        order by created_at desc
+        limit 100
+        """,
+        conn,
+    )
+
+    if apps_df.empty:
+        st.info("هنوز متقاضی ثبت نشده است.")
         return
 
-    st.dataframe(
-        apps.rename(columns={
-            "id": "ID", "full_name": "نام", "phone": "شماره", "deal_type": "معامله",
-            "desired_property_type": "نوع ملک", "region": "منطقه",
-            "budget_min_million": "حداقل", "budget_max_million": "حداکثر",
-            "bedrooms_min": "خواب", "notes": "توضیحات", "created_at": "تاریخ",
-        }), use_container_width=True, hide_index=True,
+    apps_list = apps_df.to_dict("records")
+
+    with st.spinner("در حال یافتن موارد مناسب برای همهٔ متقاضیان..."):
+        rows = [(app, match_applicant(app, limit=100)) for app in apps_list]
+
+    only_with = st.checkbox(
+        "فقط متقاضیان با مورد مناسب", value=False, key="app_only_matched"
     )
+    if only_with:
+        rows = [(a, m) for a, m in rows if not m.empty]
+
+    if not rows:
+        st.info("با فیلتر فعلی، متقاضی‌ای نمایش داده نمی‌شود.")
+    else:
+        vip_title(f"لیست متقاضیان ({len(rows)} نفر)")
+        per_row = 2
+        for i in range(0, len(rows), per_row):
+            cols = st.columns(per_row)
+            for j in range(per_row):
+                if i + j < len(rows):
+                    app, matches = rows[i + j]
+                    with cols[j]:
+                        _render_applicant_block(app, matches, i + j)
+                        st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
 
     st.divider()
     vip_title("حذف متقاضی")
     del_id = st.selectbox(
-        "انتخاب", apps["id"].tolist(),
-        format_func=lambda x: f"{int(x)} — {apps.loc[apps['id']==x, 'full_name'].iloc[0]}",
+        "انتخاب متقاضی برای حذف",
+        apps_df["id"].tolist(),
+        format_func=lambda x: f"{int(x)} — {apps_df.loc[apps_df['id']==x, 'full_name'].iloc[0]}",
         key="delete_applicant_select",
     )
-    if st.button("حذف", key="delete_applicant_btn"):
-        with conn.cursor() as cur:
-            cur.execute("delete from applicants where id=%s", (int(del_id),))
-        st.success("حذف شد.")
-        st.rerun()
-
-    st.divider()
-    vip_title("مچ کردن با فایل‌ها")
-    sel_id = st.selectbox(
-        "انتخاب متقاضی", apps["id"].tolist(),
-        format_func=lambda x: f"{int(x)} — {apps.loc[apps['id']==x, 'full_name'].iloc[0]}",
-        key="app_sel_id",
-    )
-    app_row = apps[apps["id"] == sel_id].iloc[0].to_dict()
-    matches = applicants_match_query(app_row)
-    if matches.empty:
-        st.warning("فایل مطابق پیدا نشد.")
-        return
-
-    st.dataframe(
-        matches.rename(columns={
-            "file_code": "کد فایل", "deal_type": "معامله", "region": "منطقه",
-            "property_type": "نوع ملک", "area_m2": "متراژ", "bedrooms": "خواب",
-            "price_million": "قیمت (م)", "deposit_million": "رهن (م)",
-            "rent_million": "اجاره (م)", "parking": "پارکینگ",
-            "storage": "انباری", "elevator": "آسانسور", "description": "توضیحات",
-        }), use_container_width=True, hide_index=True,
-    )
+    if st.button("🗑 حذف متقاضی", key="delete_applicant_btn"):
+        name = apps_df.loc[apps_df["id"] == del_id, "full_name"].iloc[0]
+        st.warning(f"آیا از حذف «{name}» مطمئنید؟")
+        c1, c2 = st.columns(2)
+        if c1.button("✅ بله، حذف شود", key="confirm_del_app"):
+            with conn.cursor() as cur:
+                cur.execute("delete from applicants where id=%s", (int(del_id),))
+            st.success("حذف شد.")
+            st.rerun()
+        if c2.button("❌ انصراف", key="cancel_del_app"):
+            st.rerun()
 
 
 # =========================
@@ -1410,5 +1683,6 @@ with t6:
     st.write("قیمت‌ها بر حسب **میلیون** هستند. مثال: **۵ میلیارد = ۵۰۰۰**")
     st.write("در تب «لیست فایل‌ها»، هر کارت شامل خلاصه است و با زدن «جزئیات» پشت آن با تمام اطلاعات باز می‌شود.")
     st.write("در پشت کارت می‌توانید فایل را **ویرایش** یا **حذف** کنید.")
-    st.write("فیلدهای جدید: پارکینگ، انباری، آسانسور، طبقه، واحد در طبقه، سال ساخت، سرمایش، گرمایش.")
+    st.write("در تب «متقاضیان»، منطقه و نوع ملک به‌صورت چندانتخابی هستند و همهٔ متقاضیان به‌طور خودکار با فایل‌ها مچ می‌شوند.")
+    st.write("روی دکمهٔ «مشاهده N مورد مناسب» بزنید تا فایل‌های پیشنهادی و شمارهٔ تماس متقاضی نمایش داده شود.")
     st.caption(f"حالت خودکار تم: روشن ۷صبح–۷شب به وقت {APP_TIMEZONE}")
