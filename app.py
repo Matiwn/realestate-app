@@ -1033,6 +1033,22 @@ def _render_files_cards(deal_filter, prefix: str):
     with r2:
         sel_ptypes = st.multiselect("فیلتر نوع ملک", options=ptypes, default=[], key=f"{prefix}_ms_ptype")
 
+    # --- تشخیص تغییر فیلتر و ریست صفحه ---
+    filter_sig = "|".join([
+        (q or "").strip(),
+        str(deal or ""),
+        ",".join(sorted(sel_regions or [])),
+        ",".join(sorted(sel_ptypes or [])),
+        str(page_size),
+    ])
+    sig_key = f"{prefix}_filter_sig"
+    page_key = f"{prefix}_page"
+    if st.session_state.get(sig_key) != filter_sig:
+        st.session_state[sig_key] = filter_sig
+        if page_key in st.session_state:
+            del st.session_state[page_key]
+
+    # --- ساخت where ---
     where = ["1=1"]
     params = []
     if q.strip():
@@ -1054,34 +1070,67 @@ def _render_files_cards(deal_filter, prefix: str):
 
     where_sql = " and ".join(where)
 
-    count_df = pd.read_sql_query(
-        f"select count(*) as c from properties where {where_sql}", conn, params=tuple(params)
-    )
-    total = int(count_df.iloc[0]["c"])
+    # --- شمارش با مدیریت خطا ---
+    try:
+        count_df = pd.read_sql_query(
+            f"select count(*) as c from properties where {where_sql}",
+            conn,
+            params=tuple(params),
+        )
+        total = int(count_df.iloc[0]["c"])
+    except Exception as e:
+        st.error(f"خطا در شمارش فایل‌ها: {e}")
+        return
+
     if total == 0:
         st.info("فایلی پیدا نشد.")
         return
 
     total_pages = max(1, (total + page_size - 1) // page_size)
+
+    # --- اعتبارسنجی صفحهٔ ذخیره‌شده ---
+    if page_key in st.session_state:
+        try:
+            stored = st.session_state[page_key]
+            if (not isinstance(stored, int)) or stored < 1 or stored > total_pages:
+                del st.session_state[page_key]
+        except Exception:
+            try:
+                del st.session_state[page_key]
+            except Exception:
+                pass
+
     pc1, pc2 = st.columns([1, 3])
     with pc1:
-        page = st.number_input("صفحه", min_value=1, max_value=total_pages, value=1, step=1, key=f"{prefix}_page")
+        page = st.number_input(
+            "صفحه",
+            min_value=1,
+            max_value=total_pages,
+            value=1,
+            step=1,
+            key=page_key,
+        )
     with pc2:
         st.caption(f"مجموع {total} فایل — صفحه {page} از {total_pages}")
 
     offset = (page - 1) * page_size
 
-    rows = pd.read_sql_query(f"""
-        select file_code, deal_type, property_type, region, address, area_m2, bedrooms,
-               price_million, deposit_million, rent_million,
-               parking, storage, elevator, floor_number, units_per_floor, year_built,
-               cooling_system, heating_system,
-               owner_name, owner_phone, description, internal_notes
-        from properties
-        where {where_sql}
-        order by updated_at desc nulls last
-        limit %s offset %s
-    """, conn, params=tuple(params + [int(page_size), int(offset)]))
+    # --- بارگذاری داده‌ها ---
+    try:
+        rows = pd.read_sql_query(f"""
+            select file_code, deal_type, property_type, region, address, area_m2, bedrooms,
+                   price_million, deposit_million, rent_million,
+                   parking, storage, elevator, floor_number, units_per_floor, year_built,
+                   cooling_system, heating_system,
+                   owner_name, owner_phone, description, internal_notes
+            from properties
+            where {where_sql}
+            order by updated_at desc nulls last
+            limit %s offset %s
+        """, conn, params=tuple(params + [int(page_size), int(offset)]))
+    except Exception as e:
+        st.error(f"خطا در بارگذاری فایل‌ها: {e}")
+        return
 
     if rows.empty:
         st.info("در این صفحه فایلی نیست.")
