@@ -1038,7 +1038,7 @@ def _render_files_cards(deal_filter, prefix: str):
     with r2:
         sel_ptypes = st.multiselect("فیلتر نوع ملک", options=ptypes, default=[], key=f"{prefix}_ms_ptype")
 
-    # --- تشخیص تغییر فیلتر و ریست صفحه ---
+    # --- شناسایی تغییر فیلتر → افزایش نسخه برای ریست ویجت صفحه ---
     filter_sig = "|".join([
         (q or "").strip(),
         str(deal or ""),
@@ -1047,35 +1047,47 @@ def _render_files_cards(deal_filter, prefix: str):
         str(page_size),
     ])
     sig_key = f"{prefix}_filter_sig"
-    page_key = f"{prefix}_page"
+    ver_key = f"{prefix}_page_ver"
+
+    if ver_key not in st.session_state:
+        st.session_state[ver_key] = 0
+
     if st.session_state.get(sig_key) != filter_sig:
         st.session_state[sig_key] = filter_sig
-        if page_key in st.session_state:
-            del st.session_state[page_key]
+        st.session_state[ver_key] += 1
 
-    # --- ساخت where ---
+    # کلید ویجت صفحه وابسته به نسخه است → با هر تغییر فیلتر، ویجت جدید = مقدار پیش‌فرض ۱
+    page_key = f"{prefix}_page_v{st.session_state[ver_key]}"
+
+    # --- ساخت where با IN و placeholder (سازگار با Supabase pooler) ---
     where = ["1=1"]
     params = []
+
     if q.strip():
         like = f"%{q.strip()}%"
         where.append("(file_code ILIKE %s OR region ILIKE %s OR property_type ILIKE %s)")
         params += [like, like, like]
+
     if deal_filter is not None:
         where.append("lower(trim(deal_type)) = lower(trim(%s))")
         params.append(deal_filter)
     elif deal != "همه":
         where.append("lower(trim(deal_type)) = lower(trim(%s))")
         params.append(deal)
+
     if sel_regions:
-        where.append("lower(trim(region)) = any(%s)")
-        params.append([normalize_text(x).lower() for x in sel_regions])
+        ph = ",".join(["%s"] * len(sel_regions))
+        where.append(f"lower(trim(region)) IN ({ph})")
+        params.extend([normalize_text(x).lower() for x in sel_regions])
+
     if sel_ptypes:
-        where.append("lower(trim(property_type)) = any(%s)")
-        params.append([normalize_text(x).lower() for x in sel_ptypes])
+        ph = ",".join(["%s"] * len(sel_ptypes))
+        where.append(f"lower(trim(property_type)) IN ({ph})")
+        params.extend([normalize_text(x).lower() for x in sel_ptypes])
 
     where_sql = " and ".join(where)
 
-    # --- شمارش با مدیریت خطا ---
+    # --- شمارش ---
     try:
         count_df = pd.read_sql_query(
             f"select count(*) as c from properties where {where_sql}",
@@ -1093,18 +1105,6 @@ def _render_files_cards(deal_filter, prefix: str):
 
     total_pages = max(1, (total + page_size - 1) // page_size)
 
-    # --- اعتبارسنجی صفحهٔ ذخیره‌شده ---
-    if page_key in st.session_state:
-        try:
-            stored = st.session_state[page_key]
-            if (not isinstance(stored, int)) or stored < 1 or stored > total_pages:
-                del st.session_state[page_key]
-        except Exception:
-            try:
-                del st.session_state[page_key]
-            except Exception:
-                pass
-
     pc1, pc2 = st.columns([1, 3])
     with pc1:
         page = st.number_input(
@@ -1120,7 +1120,7 @@ def _render_files_cards(deal_filter, prefix: str):
 
     offset = (page - 1) * page_size
 
-    # --- بارگذاری داده‌ها ---
+    # --- بارگذاری ---
     try:
         rows = pd.read_sql_query(f"""
             select file_code, deal_type, property_type, region, address, area_m2, bedrooms,
