@@ -18,6 +18,15 @@ from supabase import create_client, Client
 st.set_page_config(page_title="Matin Realty", layout="wide")
 
 
+# --- SAFE session_state access (fixes "sessioninfo before initialized") ---
+def _ss_get(key, default=None):
+    try:
+        return st.session_state.get(key, default)
+    except Exception:
+        return default
+# -------------------------------------------------------------------------
+
+
 # =========================
 # ENV
 # =========================
@@ -46,8 +55,7 @@ def get_supabase_client() -> Client | None:
         return None
     try:
         return create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
-    except Exception as e:
-        st.warning(f"اتصال به Supabase ناموفق بود: {e}")
+    except Exception:
         return None
 
 
@@ -77,7 +85,7 @@ def resolve_is_dark(choice: str) -> bool:
     return not (7 <= get_local_hour() < 19)
 
 
-IS_DARK = resolve_is_dark(st.session_state.get("theme_choice", THEME_OPTIONS[0]))
+IS_DARK = resolve_is_dark(_ss_get("theme_choice", THEME_OPTIONS[0]))
 
 
 def apply_noor_theme(is_dark: bool):
@@ -572,18 +580,15 @@ ensure_tables(conn)
 # =========================
 # Auth
 # =========================
-if "role" not in st.session_state:
-    st.session_state.role = None
-
 with st.sidebar:
     st.markdown("##### 🎨 ظاهر برنامه")
     st.radio("تم", THEME_OPTIONS, key="theme_choice", label_visibility="collapsed")
-    if st.session_state.get("theme_choice", THEME_OPTIONS[0]) == THEME_OPTIONS[0]:
+    if _ss_get("theme_choice", THEME_OPTIONS[0]) == THEME_OPTIONS[0]:
         h = get_local_hour()
         st.caption(f"منطقه: {APP_TIMEZONE} — ساعت {h:02d}:۰۰ — {'تاریک 🌙' if IS_DARK else 'روشن 🌞'}")
     st.divider()
     st.header("ورود مدیر")
-    if st.session_state.role != "admin":
+    if _ss_get("role") != "admin":
         pwd = st.text_input("رمز مدیر", type="password", key="login_admin_pwd")
         if st.button("🔐 ورود", key="admin_login_btn"):
             if not pwd:
@@ -599,7 +604,7 @@ with st.sidebar:
             st.session_state.role = None
             st.rerun()
 
-if st.session_state.role != "admin":
+if _ss_get("role") != "admin":
     show_vip_logo()
     st.info("برای استفاده از سامانه، رمز مدیر را از نوار کناری وارد کنید.")
     st.stop()
@@ -1298,6 +1303,8 @@ def admin_add_edit_property_tab():
 # =========================
 def admin_manage_images_tab():
     vip_title("مدیریت تصاویر")
+    if supabase is None:
+        st.warning("سرویس Supabase در دسترس نیست یا تنظیم نشده. آپلود تصویر غیرفعال است.")
     files_df = pd.read_sql_query("select file_code, property_type, region from properties order by file_code", conn)
     if files_df.empty:
         st.info("هیچ فایلی وجود ندارد.")
